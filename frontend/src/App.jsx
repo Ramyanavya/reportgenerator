@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 
-const API_BASE =
-  import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
+// Render backend URL is supplied through the Vercel environment variables.
+// VITE_API_BASE is retained for compatibility with the existing deployment setup.
+const API_BASE = (
+  import.meta.env.VITE_API_BASE ||
+  import.meta.env.VITE_API_URL ||
+  "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
 function isRemovedDivision(item) {
   const value = typeof item === "object" && item !== null
