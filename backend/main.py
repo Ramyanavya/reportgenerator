@@ -18,14 +18,11 @@ import shutil
 import uuid
 import asyncio
 import traceback
-from threading import Lock
 from pathlib import Path
 
 from openpyxl import load_workbook
 
 from report_generators.report_generator import (
-    IFD_CORRECTION_FILE,
-    IFD_CORRECTION_OVERRIDES_FILE,
     generate_report,
     generate_pay03_report,
     read_template_metadata,
@@ -57,16 +54,18 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-
     allow_origins=[
+        # Local development
         "http://localhost:5173",
-        "http://127.0.0.1:5173"
+        "http://127.0.0.1:5173",
+
+        # Vercel production domains
+        "https://report-generator-drab-sigma.vercel.app",
+        "https://report-generator-frontend-six.vercel.app",
+        "https://report-generator-110wpatsj-ramya-navyas-projects.vercel.app",
     ],
-
     allow_credentials=True,
-
     allow_methods=["*"],
-
     allow_headers=["*"],
 )
 
@@ -83,7 +82,6 @@ BUDGET_ALLOCATION_OVERRIDES_FILE = (
 UPLOAD_FOLDER = BASE_DIR / "uploads"
 OUTPUT_FOLDER = BASE_DIR / "outputs"
 TEMPLATES_FOLDER = BASE_DIR / "templates"
-IFD_CORRECTIONS_LOCK = Lock()
 
 UPLOAD_FOLDER.mkdir(
     parents=True,
@@ -1408,214 +1406,6 @@ def save_budget_allocation(allocation: dict = Body(...)):
     return {
         "success": True,
         "message": "Budget allocation saved."
-    }
-
-
-@app.post("/ifd-corrections")
-def append_ifd_corrections(payload: dict = Body(...)):
-    corrections = payload.get("corrections")
-    if not isinstance(corrections, list) or not corrections:
-        raise HTTPException(
-            status_code=400,
-            detail="Add at least one wrong and corrected IFD number."
-        )
-
-    validated_corrections = []
-    for index, correction in enumerate(corrections, start=1):
-        if not isinstance(correction, dict):
-            raise HTTPException(
-                status_code=400,
-                detail=f"IFD correction row {index} is invalid."
-            )
-
-        wrong = str(correction.get("wrong", "") or "").strip()
-        corrected = str(correction.get("corrected", "") or "").strip()
-        if not wrong or not corrected:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Enter both IFD numbers in row {index}."
-            )
-        validated_corrections.append((wrong, corrected))
-
-    if not IFD_CORRECTION_FILE.is_file():
-        raise HTTPException(
-            status_code=500,
-            detail=f"IFD correction workbook not found: {IFD_CORRECTION_FILE.name}"
-        )
-
-    temporary_path = IFD_CORRECTION_FILE.with_name(
-        f".{IFD_CORRECTION_FILE.stem}.{uuid.uuid4().hex}.tmp.xlsx"
-    )
-
-    try:
-        with IFD_CORRECTIONS_LOCK:
-            workbook = load_workbook(IFD_CORRECTION_FILE)
-            try:
-                correction_sheet = None
-                header_row = None
-                serial_column = None
-                wrong_column = None
-                corrected_column = None
-
-                for worksheet in workbook.worksheets:
-                    for row_number in range(
-                        1,
-                        min(worksheet.max_row or 1, 30) + 1
-                    ):
-                        headers = {
-                            re.sub(
-                                r"[^A-Z0-9]",
-                                "",
-                                str(worksheet.cell(row_number, column).value or "").upper()
-                            ): column
-                            for column in range(
-                                1,
-                                (worksheet.max_column or 1) + 1
-                            )
-                        }
-                        if (
-                            "WRONGIFDNUMBER" in headers
-                            and "CORRECTEDIFDNUMBER" in headers
-                        ):
-                            correction_sheet = worksheet
-                            header_row = row_number
-                            serial_column = headers.get("SNO")
-                            wrong_column = headers["WRONGIFDNUMBER"]
-                            corrected_column = headers["CORRECTEDIFDNUMBER"]
-                            break
-                    if correction_sheet is not None:
-                        break
-
-                if correction_sheet is None:
-                    raise HTTPException(
-                        status_code=500,
-                        detail=(
-                            "The IFD correction workbook is missing the "
-                            "Wrong IFD Number and Corrected IFD Number headers."
-                        )
-                    )
-
-                last_data_row = header_row
-                next_serial = 1
-                for row_number in range(
-                    header_row + 1,
-                    (correction_sheet.max_row or header_row) + 1
-                ):
-                    wrong_value = correction_sheet.cell(
-                        row_number,
-                        wrong_column
-                    ).value
-                    corrected_value = correction_sheet.cell(
-                        row_number,
-                        corrected_column
-                    ).value
-                    if (
-                        str(wrong_value or "").strip()
-                        or str(corrected_value or "").strip()
-                    ):
-                        last_data_row = row_number
-
-                    if serial_column is not None:
-                        serial_value = correction_sheet.cell(
-                            row_number,
-                            serial_column
-                        ).value
-                        try:
-                            next_serial = max(
-                                next_serial,
-                                int(float(serial_value)) + 1
-                            )
-                        except (TypeError, ValueError):
-                            continue
-
-                for offset, (wrong, corrected) in enumerate(
-                    validated_corrections
-                ):
-                    target_row = last_data_row + offset + 1
-                    if serial_column is not None:
-                        correction_sheet.cell(
-                            target_row,
-                            serial_column
-                        ).value = next_serial + offset
-                    correction_sheet.cell(
-                        target_row,
-                        wrong_column
-                    ).value = wrong
-                    correction_sheet.cell(
-                        target_row,
-                        corrected_column
-                    ).value = corrected
-
-                workbook.save(temporary_path)
-            finally:
-                workbook.close()
-
-            os.replace(temporary_path, IFD_CORRECTION_FILE)
-    except OSError as error:
-        try:
-            with IFD_CORRECTIONS_LOCK:
-                overrides = []
-                if IFD_CORRECTION_OVERRIDES_FILE.exists():
-                    with IFD_CORRECTION_OVERRIDES_FILE.open(
-                        "r",
-                        encoding="utf-8",
-                    ) as overrides_file:
-                        overrides = json.load(overrides_file)
-                    if not isinstance(overrides, list):
-                        raise ValueError("The IFD correction fallback file is invalid.")
-
-                overrides.extend(
-                    {
-                        "wrong": wrong,
-                        "corrected": corrected,
-                    }
-                    for wrong, corrected in validated_corrections
-                )
-                overrides_temporary_path = IFD_CORRECTION_OVERRIDES_FILE.with_name(
-                    f".{IFD_CORRECTION_OVERRIDES_FILE.stem}."
-                    f"{uuid.uuid4().hex}.tmp"
-                )
-                try:
-                    with overrides_temporary_path.open(
-                        "w",
-                        encoding="utf-8",
-                    ) as overrides_file:
-                        json.dump(overrides, overrides_file, ensure_ascii=False, indent=2)
-                    os.replace(
-                        overrides_temporary_path,
-                        IFD_CORRECTION_OVERRIDES_FILE,
-                    )
-                finally:
-                    if overrides_temporary_path.exists():
-                        overrides_temporary_path.unlink()
-        except (OSError, ValueError, json.JSONDecodeError) as fallback_error:
-            raise HTTPException(
-                status_code=500,
-                detail=(
-                    f"Unable to append IFD corrections: {error}. "
-                    f"Unable to save the fallback corrections: {fallback_error}"
-                ),
-            ) from fallback_error
-
-        return {
-            "success": True,
-            "added": len(validated_corrections),
-            "message": (
-                f"Saved {len(validated_corrections)} IFD correction(s) for "
-                "report generation. The Excel workbook is locked, so the "
-                "corrections were saved in the application's fallback store."
-            ),
-            "stored_in_workbook": False,
-        }
-    finally:
-        if temporary_path.exists():
-            temporary_path.unlink()
-
-    return {
-        "success": True,
-        "added": len(validated_corrections),
-        "message": f"Added {len(validated_corrections)} IFD correction(s).",
-        "stored_in_workbook": True,
     }
 
 
