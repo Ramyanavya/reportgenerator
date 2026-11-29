@@ -48,22 +48,37 @@ app = FastAPI(
 )
 
 
+
 # ============================================================
-# CORS
+# CORS CONFIGURATION
 # ============================================================
+
+# Local development URLs
+allowed_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+# Read frontend URLs from Render environment variables.
+# FRONTEND_URL=https://your-frontend.vercel.app
+# FRONTEND_URLS can contain multiple comma-separated URLs.
+
+for env_name in ("FRONTEND_URL", "FRONTEND_URLS"):
+    configured_origins = os.getenv(env_name, "")
+
+    for origin in configured_origins.split(","):
+        origin = origin.strip().rstrip("/")
+
+        if origin and origin not in allowed_origins:
+            allowed_origins.append(origin)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        # Local development
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
+    allow_origins=allowed_origins,
 
-        # Vercel production domains
-        "https://report-generator-drab-sigma.vercel.app",
-        "https://report-generator-frontend-six.vercel.app",
-        "https://report-generator-110wpatsj-ramya-navyas-projects.vercel.app",
-    ],
+    # Allow Vercel production and preview deployment URLs.
+    allow_origin_regex=r"https://.*\.vercel\.app",
+
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
